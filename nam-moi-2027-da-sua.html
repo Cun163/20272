@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lời chúc đầu tiên của năm 2027</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#000;overflow:hidden;color:#fff;font-family:Arial,"Helvetica Neue",sans-serif}
+  body{display:flex;align-items:center;justify-content:center;min-height:100dvh}
+
+  .stage{
+    position:relative;overflow:hidden;container-type:size;
+    position:fixed;inset:0;width:100vw;height:100dvh;
+    background:radial-gradient(ellipse at 50% 40%,#1a1526 0%,#08060d 55%,#000 100%);
+  }
+  canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+
+  .top{
+    position:absolute;top:5%;left:4%;right:4%;text-align:center;z-index:2;
+    font-size:clamp(16px,5.6cqmin,48px);line-height:1.4;font-weight:800;
+    text-shadow:0 0 10px rgba(255,255,255,.35),0 2px 8px rgba(0,0,0,.9);
+  }
+
+  .count{
+    position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+    font-size:clamp(90px,26cqmin,260px);font-weight:900;z-index:2;pointer-events:none;
+    text-shadow:0 0 24px rgba(255,255,255,.6);
+  }
+  .count.pop{animation:pop .85s ease-out}
+  @keyframes pop{
+    0%{transform:scale(1.6);opacity:0}
+    25%{transform:scale(1);opacity:1}
+    100%{transform:scale(.9);opacity:0}
+  }
+
+  .badge{
+    position:absolute;top:4%;right:4%;z-index:2;pointer-events:none;
+    font-size:clamp(40px,10cqmin,110px);font-weight:900;line-height:.95;text-align:right;letter-spacing:.5px;
+    background:linear-gradient(#fff6b0,#ffd60a 55%,#ff9f1c);
+    -webkit-background-clip:text;background-clip:text;color:transparent;
+    filter:drop-shadow(0 0 8px rgba(255,214,10,.7)) drop-shadow(0 3px 6px rgba(0,0,0,.6));
+    opacity:0;transition:opacity .8s;
+  }
+  .badge.show{opacity:1}
+</style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <canvas id="fx"></canvas>
+
+    <div class="count" id="count"></div>
+
+    <div class="badge" id="badge">HAPPY<br>NEW YEAR<br>2027</div>
+  </div>
+
+<script>
+(() => {
+  const stage = document.getElementById('stage');
+  const cv = document.getElementById('fx');
+  const ctx = cv.getContext('2d');
+  const countEl = document.getElementById('count');
+  const badge = document.getElementById('badge');
+
+  let W = 0, H = 0, DPR = 1;
+  let parts = [];        // hạt chữ
+  let rockets = [];      // pháo đang bay
+  let sparks = [];       // tia lửa sau khi nổ
+  let anim = null;
+  let prog = 0;
+  let current = null;    // dòng chữ đang hiện, để dựng lại khi đổi kích thước
+  let nextLaunch = 0;
+  let launchGap = [260, 600];
+  let lastNow = 0;
+
+  const PALETTE = [
+    '#ff3b5c','#ff9f1c','#ffd60a','#2ee59d','#00d4ff',
+    '#3d7bff','#b15cff','#ff5cd6','#ffffff','#7CFC00'
+  ];
+  const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const ease = t => 1 - Math.pow(1 - t, 3);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+  function resize() {
+    const r = stage.getBoundingClientRect();
+    W = Math.max(1, Math.round(r.width));
+    H = Math.max(1, Math.round(r.height));
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    cv.width = W * DPR;
+    cv.height = H * DPR;
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    // dựng lại hạt chữ theo kích thước mới
+    if (current) parts = buildParticles(current.lines, current.o);
+    rockets = [];
+    sparks = [];
+  }
+  let resizeQueued = false;
+  function scheduleResize() {
+    if (resizeQueued) return;
+    resizeQueued = true;
+    requestAnimationFrame(() => {
+      resizeQueued = false;
+      resize();
+    });
+  }
+  window.addEventListener('resize', scheduleResize, { passive: true });
+  if (window.ResizeObserver) new ResizeObserver(scheduleResize).observe(stage);
+
+  // ---------- PHÁO HOA ----------
+  function launchRocket(xOverride) {
+    const x = xOverride ?? rnd(W * 0.12, W * 0.88);
+    const apex = rnd(H * 0.1, H * 0.55);
+    const speed = Math.sqrt(2 * 0.09 * (H - apex));
+    rockets.push({
+      x, y: H, vx: rnd(-0.5, 0.5), vy: -speed,
+      apex, color: pick(PALETTE), trail: []
+    });
+  }
+
+  function spark(x, y, vx, vy, o) {
+    sparks.push(Object.assign({
+      x, y, vx, vy, life: 0, max: 80, c: '#ffffff',
+      size: 2.5, tail: 2.6, g: 0.035, drag: 0.975,
+      glitter: false, split: false
+    }, o));
+  }
+
+  function explode(x, y) {
+    const scale = Math.max(0.7, Math.min(W, H) / 380);
+    const kind = Math.random();
+    const c1 = pick(PALETTE), c2 = pick(PALETTE), c3 = pick(PALETTE);
+
+    if (kind < 0.18) {
+      // Vòng tròn đều
+      const n = Math.round(rnd(90, 120));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const s = rnd(2.6, 3.2) * scale;
+        spark(x, y, Math.cos(a) * s, Math.sin(a) * s,
+          { c: i % 2 ? c1 : c2, size: rnd(2.4, 3.4) * scale, max: rnd(60, 80) });
+      }
+    } else if (kind < 0.32) {
+      // Trái tim
+      const n = 110;
+      for (let i = 0; i < n; i++) {
+        const t = (i / n) * Math.PI * 2;
+        const s = 0.22 * scale;
+        const vx = 16 * Math.pow(Math.sin(t), 3) * s;
+        const vy = -(13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t)) * s;
+        spark(x, y, vx, vy,
+          { c: i % 3 ? '#ff3b5c' : '#ff9ec4', size: rnd(2.4, 3.2) * scale, max: 90 });
+      }
+    } else if (kind < 0.55) {
+      // Chùm (chrysanthemum): nhiều màu, vệt đuôi dài
+      const n = Math.round(rnd(130, 170));
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = (Math.pow(Math.random(), 0.5) * 4.6 + 1) * scale;
+        spark(x, y, Math.cos(a) * s, Math.sin(a) * s,
+          { c: pick([c1, c2, c3]), size: rnd(2, 3.2) * scale, max: rnd(90, 120), tail: 3.8 });
+      }
+    } else if (kind < 0.72) {
+      // Liễu (willow): hạt vàng rơi chậm, vệt dài
+      const n = 70;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = rnd(0.8, 2.4) * scale;
+        spark(x, y, Math.cos(a) * s, Math.sin(a) * s,
+          { c: Math.random() < 0.7 ? '#ffd60a' : '#ffb347', size: rnd(1.8, 2.6) * scale,
+            max: rnd(150, 190), tail: 5, g: 0.022, drag: 0.965 });
+      }
+    } else if (kind < 0.88) {
+      // Nổ nhiều tầng (crackle): hạt tách thành hạt nhỏ hơn giữa chừng
+      const n = Math.round(rnd(70, 90));
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2;
+        const s = rnd(2, 4.2) * scale;
+        spark(x, y, Math.cos(a) * s, Math.sin(a) * s,
+          { c: pick([c1, c2]), size: rnd(2.2, 3) * scale, max: rnd(70, 95), split: true });
+      }
+    } else {
+      // Hoa đôi: hai màu lồng nhau
+      for (let ring = 0; ring < 2; ring++) {
+        const n = 60;
+        const spd = (ring ? 4.2 : 2.2) * scale;
+        for (let i = 0; i < n; i++) {
+          const a = (i / n) * Math.PI * 2 + ring * 0.1;
+          spark(x, y, Math.cos(a) * spd, Math.sin(a) * spd,
+            { c: ring ? c2 : c3, size: rnd(2.2, 3) * scale, max: 85 + ring * 25, tail: 3 });
+        }
+      }
+    }
+
+    // lấp lánh trắng bao quanh
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const s = rnd(1, 2.8) * scale;
+      spark(x, y, Math.cos(a) * s, Math.sin(a) * s,
+        { c: '#ffffff', size: 1.8 * scale, max: rnd(30, 45), glitter: true });
+    }
+  }
+
+  function updateFireworks(dt, now) {
+    if (now > nextLaunch) {
+      launchRocket();
+      if (Math.random() < 0.45) {
+        // bắn đôi: quả thứ hai lệch nhẹ về một bên
+        launchRocket(rnd(W * 0.12, W * 0.88));
+      }
+      nextLaunch = now + rnd(launchGap[0], launchGap[1]);
+    }
+
+    for (let i = rockets.length - 1; i >= 0; i--) {
+      const r = rockets[i];
+      r.trail.push({ x: r.x, y: r.y });
+      if (r.trail.length > 14) r.trail.shift();
+      r.x += r.vx * dt;
+      r.y += r.vy * dt;
+      r.vy += 0.05 * dt;
+      if (r.vy >= 0 || r.y <= r.apex) {
+        explode(r.x, r.y);
+        rockets.splice(i, 1);
+      }
+    }
+
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.life += dt;
+      const d = Math.pow(s.drag, dt);
+      s.vx *= d;
+      s.vy = s.vy * d + s.g * dt;
+      s.x += s.vx * dt;
+      s.y += s.vy * dt;
+
+      // nổ thứ cấp: tách thành các hạt nhỏ
+      if (s.split && s.life > s.max * 0.45) {
+        s.split = false;
+        for (let j = 0; j < 5; j++) {
+          const a = Math.random() * Math.PI * 2;
+          const v = rnd(0.8, 2) * (Math.min(W, H) / 380);
+          spark(s.x, s.y, Math.cos(a) * v, Math.sin(a) * v,
+            { c: pick(PALETTE), size: 1.6, max: rnd(25, 40), tail: 1.5 });
+        }
+        s.max = s.life; // kết thúc hạt gốc
+      }
+
+      if (s.life >= s.max || s.y > H + 20) sparks.splice(i, 1);
+    }
+  }
+
+  function drawFireworks() {
+    ctx.globalCompositeOperation = 'lighter';
+
+    for (const r of rockets) {
+      ctx.fillStyle = r.color;
+      for (let i = 0; i < r.trail.length; i++) {
+        const t = r.trail[i];
+        ctx.globalAlpha = (i / r.trail.length) * 0.7;
+        ctx.fillRect(t.x, t.y, 2.5, 2.5);
+      }
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    for (const s of sparks) {
+      const k = Math.max(0, 1 - s.life / s.max);
+      const flick = s.glitter ? (Math.random() < 0.5 ? 0.35 : 1) : 1;
+      ctx.strokeStyle = s.c;
+      ctx.fillStyle = s.c;
+
+      // quầng sáng
+      ctx.globalAlpha = k * 0.22 * flick;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.size * 2.6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // lõi sáng
+      ctx.globalAlpha = k * flick;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.size * (0.6 + k * 0.5), 0, Math.PI * 2);
+      ctx.fill();
+
+      // vệt đuôi
+      ctx.globalAlpha = k * 0.5;
+      ctx.lineWidth = s.size * 0.8;
+      ctx.beginPath();
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(s.x - s.vx * s.tail, s.y - s.vy * s.tail);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+  }
+
+  // ---------- CHỮ ----------
+  function buildParticles(lines, o) {
+    const off = document.createElement('canvas');
+    off.width = W;
+    off.height = H;
+    const g = off.getContext('2d', { willReadFrequently: true });
+    const S = Math.min(W, H, 900); // đơn vị cỡ chữ theo cạnh ngắn, để chữ to rõ khi xoay ngang
+    let px = Math.max(12, S * o.size);
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillStyle = '#fff';
+
+    // Tự thu nhỏ cỡ chữ nếu dòng dài, tránh tràn màn hình điện thoại.
+    const maxTextWidth = W * 0.90;
+    g.font = o.font(px);
+    const widest = Math.max(...lines.map(ln => g.measureText(ln).width));
+    if (widest > maxTextWidth) {
+      px *= maxTextWidth / widest;
+      g.font = o.font(px);
+    }
+
+    const lh = px * 1.22;
+    const y0 = H * o.y - (lines.length - 1) * lh / 2;
+    lines.forEach((ln, i) => g.fillText(ln, W / 2, y0 + i * lh));
+
+    const data = g.getImageData(0, 0, W, H).data;
+    const step = Math.max(2, Math.round(px / 14));
+    const pts = [];
+    for (let y = 0; y < H; y += step) {
+      for (let x = 0; x < W; x += step) {
+        if (data[(y * W + x) * 4 + 3] > 128) pts.push([x, y]);
+      }
+    }
+
+    const MAX = 3000;
+    const keep = pts.length > MAX
+      ? pts.filter((_, i) => i % Math.ceil(pts.length / MAX) === 0)
+      : pts;
+
+    return keep.map(([x, y]) => {
+      const a = Math.random() * Math.PI * 2;
+      const d = Math.max(W, H) * (0.7 + Math.random() * 0.5);
+      return {
+        tx: x, ty: y,
+        sx: W / 2 + Math.cos(a) * d,
+        sy: H / 2 + Math.sin(a) * d,
+        c: o.color,
+        s: step * 0.95 + Math.random() * 0.5,
+        r: Math.random()
+      };
+    });
+  }
+
+  function tween(from, to, dur) {
+    return new Promise(res => {
+      anim = { from, to, dur, t0: performance.now(), res };
+    });
+  }
+
+  // ---------- VÒNG LẶP ----------
+  function loop(now) {
+    const dt = Math.min(2.5, lastNow ? (now - lastNow) / 16.67 : 1);
+    lastNow = now;
+
+    ctx.clearRect(0, 0, W, H);
+
+    if (anim) {
+      const t = Math.min(1, (now - anim.t0) / anim.dur);
+      prog = anim.from + (anim.to - anim.from) * ease(t);
+      if (t >= 1) {
+        const done = anim.res;
+        anim = null;
+        done();
+      }
+    }
+
+    updateFireworks(dt, now);
+    drawFireworks();
+
+    if (parts.length) {
+      const k = prog;
+      const wob = (1 - k) * 6;
+      ctx.shadowColor = 'rgba(255,255,255,0.7)';
+      ctx.shadowBlur = 8;
+      for (const q of parts) {
+        const x = q.sx + (q.tx - q.sx) * k + Math.sin(now * 0.004 + q.r * 10) * wob;
+        const y = q.sy + (q.ty - q.sy) * k + Math.cos(now * 0.004 + q.r * 10) * wob;
+        ctx.globalAlpha = 0.85 + 0.15 * k;
+        ctx.fillStyle = q.c;
+        ctx.fillRect(x, y, q.s, q.s);
+      }
+      ctx.shadowBlur = 0;
+      ctx.globalAlpha = 1;
+    }
+    requestAnimationFrame(loop);
+  }
+
+  // ---------- KỊCH BẢN ----------
+  async function countdown() {
+    for (const n of ['3', '2', '1']) {
+      countEl.textContent = n;
+      countEl.classList.remove('pop');
+      void countEl.offsetWidth;
+      countEl.classList.add('pop');
+      await sleep(900);
+    }
+    countEl.textContent = '';
+    await sleep(150);
+  }
+
+  async function show(lines, o, hold) {
+    current = { lines, o };
+    parts = buildParticles(lines, o);
+    prog = 0;
+    await tween(0, 1, 1100);
+    await sleep(hold);
+    await tween(1, 0, 900);
+    parts = [];
+    current = null;
+  }
+
+  const WHITE = {
+    font: px => `900 ${px}px Arial, Helvetica, sans-serif`,
+    color: '#ffffff'
+  };
+  const GOLD = {
+    font: px => `900 ${px}px "Arial Black", Arial, sans-serif`,
+    color: '#ffd60a'
+  };
+  const LYRIC = {
+    font: px => `italic 700 ${px}px Georgia, "Times New Roman", serif`,
+    color: '#ffffff'
+  };
+
+  const LYRICS = [
+    ['Xuân này đầm ấm'],
+    ['Một cái tết sum vầy'],
+    ['Bình an, hạnh phúc'],
+    ['Vạn sự hanh thông'],
+    ['Cười nhiều hơn,', 'lo ít đi'],
+    ['Niềm vui mới,', 'may mắn mới'],
+    ['Một năm thật rực rỡ'],
+    ['Hạnh phúc nhé 🌷']
+  ];
+
+  async function run() {
+    badge.classList.remove('show');
+    launchGap = [260, 600];
+
+    await countdown();
+    await show(['Happy New Year', '2027 thật dễ thương'],
+      { ...WHITE, size: 0.08, y: 0.5 }, 2200);
+    await show(['Chúc mừng năm mới'],
+      { ...GOLD, size: 0.072, y: 0.5 }, 1600);
+
+    for (const ly of LYRICS) {
+      await show(ly, { ...LYRIC, size: 0.062, y: 0.82 }, 1700);
+    }
+
+    launchGap = [380, 850];
+    badge.classList.add('show');
+  }
+
+  resize();
+  requestAnimationFrame(loop);
+  run();
+})();
+</script>
+</body>
+</html>
